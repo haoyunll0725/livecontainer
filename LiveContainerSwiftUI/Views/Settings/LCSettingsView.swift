@@ -46,6 +46,7 @@ struct LCSettingsView: View {
     @StateObject private var certificateImportFileAlert = AlertHelper<URL>()
     @StateObject private var certificateImportPasswordAlert = InputHelper()
     
+    @AppStorage("LCForceFullScreen", store: LCUtils.appGroupUserDefault) var forceFullScreen = false
     @AppStorage("LCFrameShortcutIcons") var frameShortIcon = false
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
@@ -202,6 +203,9 @@ struct LCSettingsView: View {
                 }
                 
                 Section{
+                    Toggle(isOn: $forceFullScreen) {
+                        Text("lc.settings.forceFullScreen".loc)
+                    }
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
                     }
@@ -214,7 +218,7 @@ struct LCSettingsView: View {
                 } header: {
                     Text("lc.settings.interface".loc)
                 } footer: {
-                    Text("lc.settings.dynamicColors.desc".loc)
+                    Text("lc.settings.forceFullScreen.desc".loc)
                 }
                 Section{
                     Toggle(isOn: $frameShortIcon) {
@@ -456,6 +460,23 @@ struct LCSettingsView: View {
             guard sharedModel.selectedTab == .settings, let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
+        }
+        .onChange(of: forceFullScreen) { _ in
+            // Force all visible VCs to re-evaluate their status bar preference
+            DispatchQueue.main.async {
+                for scene in UIApplication.shared.connectedScenes {
+                    guard let ws = scene as? UIWindowScene else { continue }
+                    for window in ws.windows {
+                        window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+                        // Also walk the presented chain
+                        var vc = window.rootViewController?.presentedViewController
+                        while vc != nil {
+                            vc?.setNeedsStatusBarAppearanceUpdate()
+                            vc = vc?.presentedViewController
+                        }
+                    }
+                }
+            }
         }
     }
     

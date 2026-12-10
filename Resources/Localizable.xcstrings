@@ -21496,6 +21496,52 @@
         }
       }
     },
+    "lc.settings.forceFullScreen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Force Full Screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "强制全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "強制全屏"
+          }
+        }
+      }
+    },
+    "lc.settings.forceFullScreen.desc" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hides the status bar (time, battery, etc.) everywhere, including guest apps. Changes take effect immediately."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在所有界面隐藏状态栏（时间、电量等），包括容器内运行的应用。修改立即生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在所有介面隱藏狀態列（時間、電量等），包括容器內執行的應用。修改立即生效。"
+          }
+        }
+      }
+    },
     "lc.settings.dynamicColors" : {
       "extractionState" : "manual",
       "localizations" : {
