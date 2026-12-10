@@ -31,6 +31,10 @@ static NSString *const kLCMicDisabledKey    = @"LCVirtualMicDisabled";
 static BOOL gLCameraDisabled = NO;
 static BOOL gLMicDisabled    = NO;
 
+// Cached App Group UserDefaults — created ONCE, used by both
+// LCRefreshAVFlags (hot-path read) and LCSetCamera/MicrophoneEnabled (write)
+static NSUserDefaults *gSharedDefaults = nil;
+
 // ---------------------------------------------------------------------------
 // Cross-process sync: read from App Group UserDefaults on every hook call.
 // This is the reference project's approach — it works because Dock writes
@@ -38,28 +42,34 @@ static BOOL gLMicDisabled    = NO;
 // ---------------------------------------------------------------------------
 static void LCRefreshAVFlags(void) {
     static dispatch_once_t onceToken;
-    static NSUserDefaults *sharedDefaults;
     dispatch_once(&onceToken, ^{
-        sharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
+        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
     });
-    gLCameraDisabled = [sharedDefaults boolForKey:kLCameraDisabledKey];
-    gLMicDisabled    = [sharedDefaults boolForKey:kLCMicDisabledKey];
+    gLCameraDisabled = [gSharedDefaults boolForKey:kLCameraDisabledKey];
+    gLMicDisabled    = [gSharedDefaults boolForKey:kLCMicDisabledKey];
 }
 
 // ---------------------------------------------------------------------------
 // C setters — called from Swift via Bridging Header. Writes to App Group
 // UserDefaults so ALL processes (main + LiveProcess extension) see it.
+// Uses the SAME cached instance as LCRefreshAVFlags — no alloc on every toggle.
 // ---------------------------------------------------------------------------
 void LCSetCameraEnabled(BOOL enabled) {
-    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
-    [d setBool:!enabled forKey:kLCameraDisabledKey];
-    [d synchronize];
-    gLCameraDisabled = !enabled; // update local cache too
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
+    });
+    [gSharedDefaults setBool:!enabled forKey:kLCameraDisabledKey];
+    [gSharedDefaults synchronize];
+    gLCameraDisabled = !enabled;
 }
 void LCSetMicrophoneEnabled(BOOL enabled) {
-    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
-    [d setBool:!enabled forKey:kLCMicDisabledKey];
-    [d synchronize];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
+    });
+    [gSharedDefaults setBool:!enabled forKey:kLCMicDisabledKey];
+    [gSharedDefaults synchronize];
     gLMicDisabled = !enabled;
 }
 

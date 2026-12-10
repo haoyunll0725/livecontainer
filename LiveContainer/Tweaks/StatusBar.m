@@ -12,12 +12,20 @@
 #import "LCSharedUtils.h"
 #import "utils.h"
 
-static const NSString *kLCForceFullScreenKey = @"LCForceFullScreen";
+static NSString *const kLCForceFullScreenKey = @"LCForceFullScreen";
+
+// Cached App Group UserDefaults — created ONCE, used on every
+// prefersStatusBarHidden call. Avoids alloc-init + suite lookup
+// on a hot path that fires during every VC appearance / rotation / tab switch.
+static NSUserDefaults *gStatusBarDefaults = nil;
 
 static inline BOOL LCIsFullScreenEnabled(void) {
-    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:[LCSharedUtils appGroupID]];
-    if (!defaults) defaults = NSUserDefaults.standardUserDefaults;
-    return [defaults boolForKey:(NSString *)kLCForceFullScreenKey];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gStatusBarDefaults = [[NSUserDefaults alloc] initWithSuiteName:[LCSharedUtils appGroupID]];
+        if (!gStatusBarDefaults) gStatusBarDefaults = NSUserDefaults.standardUserDefaults;
+    });
+    return [gStatusBarDefaults boolForKey:kLCForceFullScreenKey];
 }
 
 @implementation UIViewController(LCStatusBar)
