@@ -31,12 +31,10 @@ static void (*orig_requestAccess)(id, SEL, NSString *, void(^)(BOOL));
 // ---------------------------------------------------------------------------
 void LCSetCameraEnabled(BOOL enabled) {
     gLCameraEnabled = enabled;
-    NSLog(@"[LC] camera permission set to %d", enabled);
 }
 
 void LCSetMicrophoneEnabled(BOOL enabled) {
     gLMicrophoneEnabled = enabled;
-    NSLog(@"[LC] microphone permission set to %d", enabled);
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +46,6 @@ static AVAuthorizationStatus hook_authStatus(id self, SEL _cmd, NSString *mediaT
     else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
 
     if (enabled && !*enabled) {
-        NSLog(@"[LC] AVFoundation hook: DENY authorizationStatus for %@", mediaType);
         return AVAuthorizationStatusDenied;
     }
     return orig_authStatus(self, _cmd, mediaType);
@@ -63,7 +60,6 @@ static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^han
     else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
 
     if (enabled && !*enabled) {
-        NSLog(@"[LC] AVFoundation hook: DENY requestAccess for %@", mediaType);
         if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(NO); });
         return;
     }
@@ -76,51 +72,32 @@ static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^han
 void AVFoundationGuestHooksInit(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSLog(@"[LC] AVFoundationHooksInit: starting…");
-
-        // 1. Force AVCaptureDevice class to load from the runtime.
-        //    Without this, object_getClass([AVCaptureDevice class]) may
-        //    return nil if AVFoundation hasn't been touched yet, and
-        //    class_replaceMethod would silently fail.
+        // Force AVCaptureDevice class to load so object_getClass is non-nil
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
 
         Class meta = object_getClass([AVCaptureDevice class]);
-        NSLog(@"[LC] AVCaptureDevice meta-class = %@", meta);
-        if (!meta) {
-            NSLog(@"[LC] ERROR: AVCaptureDevice meta-class is nil, cannot hook");
-            return;
-        }
+        if (!meta) return;
 
-        // 2. Hook +authorizationStatusForMediaType:
+        // Hook +authorizationStatusForMediaType:
         {
             Method m = class_getInstanceMethod(meta, @selector(authorizationStatusForMediaType:));
-            if (!m) {
-                NSLog(@"[LC] ERROR: authorizationStatusForMediaType: not found on meta-class");
-            } else {
-                orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
-                BOOL ok = class_replaceMethod(meta,
-                    @selector(authorizationStatusForMediaType:),
-                    (IMP)hook_authStatus,
-                    method_getTypeEncoding(m));
-                NSLog(@"[LC] hook authorizationStatusForMediaType: %@ (ok=%d)", m ? @"found" : @"NOT FOUND", ok);
-            }
+            if (!m) return;
+            orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
+            class_replaceMethod(meta,
+                @selector(authorizationStatusForMediaType:),
+                (IMP)hook_authStatus,
+                method_getTypeEncoding(m));
         }
 
-        // 3. Hook +requestAccessForMediaType:completionHandler:
+        // Hook +requestAccessForMediaType:completionHandler:
         {
             Method m = class_getInstanceMethod(meta, @selector(requestAccessForMediaType:completionHandler:));
-            if (!m) {
-                NSLog(@"[LC] ERROR: requestAccessForMediaType:completionHandler: not found on meta-class");
-            } else {
-                orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
-                BOOL ok = class_replaceMethod(meta,
-                    @selector(requestAccessForMediaType:completionHandler:),
-                    (IMP)hook_requestAccess,
-                    method_getTypeEncoding(m));
-                NSLog(@"[LC] hook requestAccessForMediaType: %@ (ok=%d)", m ? @"found" : @"NOT FOUND", ok);
-            }
+            if (!m) return;
+            orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
+            class_replaceMethod(meta,
+                @selector(requestAccessForMediaType:completionHandler:),
+                (IMP)hook_requestAccess,
+                method_getTypeEncoding(m));
         }
-
-        NSLog(@"[LC] AVFoundationHooksInit: done.");
     });
 }
