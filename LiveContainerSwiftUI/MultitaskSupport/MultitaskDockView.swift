@@ -764,15 +764,12 @@ class AppInfoProvider {
     }
     
     // MARK: - Permission toggles (camera / microphone)
-    // These flip the flag and notify the ObjC hooks.
+    // Direct call into ObjC C setters — no NSNotificationCenter.
     // Default state = enabled (YES) → hooks are transparent.
     public func toggleCamera() {
         DispatchQueue.main.async {
             self.cameraEnabled.toggle()
-            NotificationCenter.default.post(
-                name: Notification.Name("LCameraToggleNotification"),
-                object: nil,
-                userInfo: ["enabled": self.cameraEnabled])
+            LCSetCameraEnabled(self.cameraEnabled)
             self.updateDockFrame()
         }
     }
@@ -780,10 +777,7 @@ class AppInfoProvider {
     public func toggleMicrophone() {
         DispatchQueue.main.async {
             self.microphoneEnabled.toggle()
-            NotificationCenter.default.post(
-                name: Notification.Name("LMicrophoneToggleNotification"),
-                object: nil,
-                userInfo: ["enabled": self.microphoneEnabled])
+            LCSetMicrophoneEnabled(self.microphoneEnabled)
             self.updateDockFrame()
         }
     }

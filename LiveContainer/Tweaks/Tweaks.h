@@ -20,6 +20,8 @@ void NSExtensionGuestHooksInit(NSURL *appURL, NSURL *containerURL);
 void GuestExtensionHooksInit(void);
 void LCStatusBarHooksInit(void);
 void AVFoundationGuestHooksInit(void);
+void LCSetCameraEnabled(BOOL enabled);
+void LCSetMicrophoneEnabled(BOOL enabled);
 
 @interface NSBundle(LiveContainer)
 - (instancetype)initWithPathForMainBundle:(NSString *)path;
