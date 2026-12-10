@@ -2,25 +2,27 @@
 //  AVFoundationHooks.m
 //  LiveContainer
 //
-//  Hook AVCaptureDevice authorizationStatusForMediaType: and
-//  requestAccessForMediaType:completionHandler: so that the Dock's
-//  camera/microphone toggle buttons can deny permissions at runtime.
+//  Hook AVCaptureDevice class methods so the Dock's camera/mic toggles
+//  can deny permissions at runtime.
 //
-//  DEFAULT BEHAVIOR: both toggles default to YES, so the hooks are
-//  fully transparent — every call is forwarded to the original
-//  implementation. Nothing changes from stock LiveContainer behavior.
-//  Only when a user explicitly disables a permission via the Dock
-//  does the hook start returning denied.
+//  DEFAULT (permissions ON): hooks are fully transparent — every call
+//  is forwarded to the original implementation. Nothing changes.
+//  DISABLED via Dock toggle: authorizationStatusForMediaType returns
+//  AVAuthorizationStatusDenied; requestAccessForMediaType: fakes NO.
 //
-//  Native window mode (non-multitask) is unaffected because the
-//  Dock does not appear there, so toggles are never flipped.
+//  NOTE on hooking class methods:
+//  AVCaptureDevice's class methods live on its METACLASS. We must call
+//  object_getClass([AVCaptureDevice class]) to target the meta-class,
+//  then use class_getInstanceMethod (which on a meta-class looks up
+//  class methods) + class_replaceMethod. Using class_getClassMethod +
+//  method_setImplementation silently fails on some iOS versions.
 //
 
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 
 // Permission flags — YES = allow (default, transparent), NO = deny
-static BOOL gLCameraEnabled    = YES;
+static BOOL gLCameraEnabled     = YES;
 static BOOL gLMicrophoneEnabled = YES;
 
 // Notification names posted from the Dock SwiftUI layer
@@ -39,12 +41,11 @@ static AVAuthorizationStatus hook_authStatus(id self, SEL _cmd, NSString *mediaT
     if ([mediaType isEqualToString:AVMediaTypeVideo])      enabled = &gLCameraEnabled;
     else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
 
-    // User explicitly denied → return denied, bypass system check
     if (enabled && !*enabled) {
+        NSLog(@"[LiveContainer] AVFoundationHooks: DENIED authorizationStatus for %@", mediaType);
         return AVAuthorizationStatusDenied;
     }
-    // Default (enabled) → fully transparent, call original
-    return orig_authStatus(self, _cmd, mediaType);
+    return orig_authStatus(self, _cmd, mediaType); // transparent (default)
 }
 
 // ---------------------------------------------------------------------------
@@ -55,16 +56,14 @@ static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^han
     if ([mediaType isEqualToString:AVMediaTypeVideo])      enabled = &gLCameraEnabled;
     else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
 
-    // User explicitly denied → fake a denied result without ever
-    // showing the system permission prompt
     if (enabled && !*enabled) {
+        NSLog(@"[LiveContainer] AVFoundationHooks: DENIED requestAccess for %@", mediaType);
         if (handler) {
             dispatch_async(dispatch_get_main_queue(), ^{ handler(NO); });
         }
         return;
     }
-    // Default (enabled) → fully transparent, call original
-    orig_requestAccess(self, _cmd, mediaType, handler);
+    orig_requestAccess(self, _cmd, mediaType, handler); // transparent (default)
 }
 
 // ---------------------------------------------------------------------------
@@ -73,18 +72,27 @@ static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^han
 void AVFoundationGuestHooksInit(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Class cls = [AVCaptureDevice class];
+        Class meta = object_getClass([AVCaptureDevice class]);
 
         // --- Hook +authorizationStatusForMediaType: ---
-        // class_getClassMethod 从元类上拿到 Method，直接替换 IMP 即可
-        Method m1 = class_getClassMethod(cls, @selector(authorizationStatusForMediaType:));
-        orig_authStatus = (void *)method_getImplementation(m1);
-        method_setImplementation(m1, (IMP)hook_authStatus);
+        {
+            Method m = class_getInstanceMethod(meta, @selector(authorizationStatusForMediaType:));
+            orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
+            class_replaceMethod(meta,
+                @selector(authorizationStatusForMediaType:),
+                (IMP)hook_authStatus,
+                method_getTypeEncoding(m));
+        }
 
         // --- Hook +requestAccessForMediaType:completionHandler: ---
-        Method m2 = class_getClassMethod(cls, @selector(requestAccessForMediaType:completionHandler:));
-        orig_requestAccess = (void *)method_getImplementation(m2);
-        method_setImplementation(m2, (IMP)hook_requestAccess);
+        {
+            Method m = class_getInstanceMethod(meta, @selector(requestAccessForMediaType:completionHandler:));
+            orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
+            class_replaceMethod(meta,
+                @selector(requestAccessForMediaType:completionHandler:),
+                (IMP)hook_requestAccess,
+                method_getTypeEncoding(m));
+        }
 
         // --- Subscribe to toggle notifications from Dock ---
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -92,13 +100,19 @@ void AVFoundationGuestHooksInit(void) {
                         object:nil
                          queue:nil
                     usingBlock:^(NSNotification *note) {
-            gLCameraEnabled = [note.userInfo[@"enabled"] boolValue];
+            BOOL val = [note.userInfo[@"enabled"] boolValue];
+            gLCameraEnabled = val;
+            NSLog(@"[LiveContainer] AVFoundationHooks: camera enabled=%d", val);
         }];
         [nc addObserverForName:kLMicrophoneToggleNotification
                         object:nil
                          queue:nil
                     usingBlock:^(NSNotification *note) {
-            gLMicrophoneEnabled = [note.userInfo[@"enabled"] boolValue];
+            BOOL val = [note.userInfo[@"enabled"] boolValue];
+            gLMicrophoneEnabled = val;
+            NSLog(@"[LiveContainer] AVFoundationHooks: microphone enabled=%d", val);
         }];
+
+        NSLog(@"[LiveContainer] AVFoundationHooksInit: hooks installed on AVCaptureDevice meta-class");
     });
 }

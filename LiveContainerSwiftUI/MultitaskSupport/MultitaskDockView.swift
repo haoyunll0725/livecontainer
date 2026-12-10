@@ -250,11 +250,11 @@ class AppInfoProvider {
     }
 
     private func expandedDockBaseHeight(for width: CGFloat, buttonSize: CGFloat) -> CGFloat {
-        // Control rows: permission row (HStack, height = buttonSize) + Collapse + Minimize
-        let controlButtonsHeight = buttonSize * 3
-        // Spacing between all elements in VStack:
-        // perm→collapse, collapse→minimize, minimize→icon1, icon1→icon2, ... = apps.count + 2 gaps
-        let spacingCount = max(self.apps.count + 2, 0)
+        // 4 control buttons stacked vertically: camera + mic + collapse + minimize
+        let controlButtonsHeight = buttonSize * 4
+        // VStack gaps: camera→mic, mic→collapse, collapse→minimize, minimize→icon1, icon1→icon2, ...
+        // = 3 gaps between controls + apps.count gaps between icons = apps.count + 3
+        let spacingCount = max(self.apps.count + 3, 0)
         let totalSpacingHeight = CGFloat(spacingCount) * Constants.dockContentSpacing
         return Constants.dockVerticalPadding + controlButtonsHeight + totalSpacingHeight
     }
@@ -268,8 +268,8 @@ class AppInfoProvider {
 
     private func collapsedDockHeight(for width: CGFloat) -> CGFloat {
         let buttonSize = calculateButtonSize(for: width)
-        // Permission row + collapsed chevron button
-        return Constants.dockVerticalPadding + buttonSize * 2 + Constants.dockContentSpacing
+        // camera + mic + collapsed chevron button (3 VStack members, 2 gaps)
+        return Constants.dockVerticalPadding + buttonSize * 3 + Constants.dockContentSpacing * 2
     }
     
 
@@ -862,20 +862,18 @@ public struct MultitaskDockSwiftView: View {
     public var body: some View {
         GeometryReader { g in
             VStack(spacing: 8) {
-                // —— Permission row (always visible, NOT affected by collapse) ——
-                HStack(spacing: 8) {
-                    PermissionToggleButtonView(
-                        iconName: dockManager.cameraEnabled ? "camera.fill" : "camera.fill.badge.ellipsis",
-                        isEnabled: dockManager.cameraEnabled)
-                        .onTapGesture { dockManager.toggleCamera() }
+                // —— Permission buttons (ALWAYS visible, not affected by collapse) ——
+                PermissionToggleButtonView(
+                    iconName: dockManager.cameraEnabled ? "camera.fill" : "camera.fill.badge.ellipsis",
+                    isEnabled: dockManager.cameraEnabled)
+                    .onTapGesture { dockManager.toggleCamera() }
 
-                    PermissionToggleButtonView(
-                        iconName: dockManager.microphoneEnabled ? "mic.fill" : "mic.fill.badge.ellipsis",
-                        isEnabled: dockManager.microphoneEnabled)
-                        .onTapGesture { dockManager.toggleMicrophone() }
-                }
+                PermissionToggleButtonView(
+                    iconName: dockManager.microphoneEnabled ? "mic.fill" : "mic.fill.badge.ellipsis",
+                    isEnabled: dockManager.microphoneEnabled)
+                    .onTapGesture { dockManager.toggleMicrophone() }
 
-                // —— Collapse / expand area (original behavior) ——
+                // —— Collapse / expand area ——
                 if dockManager.isCollapsed {
                     CollapsedDockView(isHidden: dockManager.isDockHidden)
                         .onTapGesture {
