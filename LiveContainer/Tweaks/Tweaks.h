@@ -19,6 +19,7 @@ void IDFVHookInit(NSUUID* uuid);
 void NSExtensionGuestHooksInit(NSURL *appURL, NSURL *containerURL);
 void GuestExtensionHooksInit(void);
 void LCStatusBarHooksInit(void);
+void AVFoundationGuestHooksInit(void);
 
 @interface NSBundle(LiveContainer)
 - (instancetype)initWithPathForMainBundle:(NSString *)path;

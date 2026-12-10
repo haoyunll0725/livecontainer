@@ -136,6 +136,10 @@ class AppInfoProvider {
     @Published var isDockHidden: Bool = false
     @Published var settingsChanged: Bool = false
 
+    // Camera / microphone permission toggles — default ON (transparent hook)
+    @Published var cameraEnabled: Bool = true
+    @Published var microphoneEnabled: Bool = true
+
     @objc public var windowHostingView = VirtualWindowsHostView()
     internal var hostingController: UIHostingController<AnyView>?
 
@@ -246,9 +250,13 @@ class AppInfoProvider {
     }
 
     private func expandedDockBaseHeight(for width: CGFloat, buttonSize: CGFloat) -> CGFloat {
-        let spacingCount = max(self.apps.count + 1, 0)
+        // Control rows: permission row (HStack, height = buttonSize) + Collapse + Minimize
+        let controlButtonsHeight = buttonSize * 3
+        // Spacing between all elements in VStack:
+        // perm→collapse, collapse→minimize, minimize→icon1, icon1→icon2, ... = apps.count + 2 gaps
+        let spacingCount = max(self.apps.count + 2, 0)
         let totalSpacingHeight = CGFloat(spacingCount) * Constants.dockContentSpacing
-        return Constants.dockVerticalPadding + buttonSize * 2 + totalSpacingHeight
+        return Constants.dockVerticalPadding + controlButtonsHeight + totalSpacingHeight
     }
 
     private func expandedDockHeight(for width: CGFloat, iconSize: CGFloat) -> CGFloat {
@@ -260,7 +268,8 @@ class AppInfoProvider {
 
     private func collapsedDockHeight(for width: CGFloat) -> CGFloat {
         let buttonSize = calculateButtonSize(for: width)
-        return Constants.dockVerticalPadding + buttonSize
+        // Permission row + collapsed chevron button
+        return Constants.dockVerticalPadding + buttonSize * 2 + Constants.dockContentSpacing
     }
     
 
@@ -754,6 +763,31 @@ class AppInfoProvider {
         }
     }
     
+    // MARK: - Permission toggles (camera / microphone)
+    // These flip the flag and notify the ObjC hooks.
+    // Default state = enabled (YES) → hooks are transparent.
+    public func toggleCamera() {
+        DispatchQueue.main.async {
+            self.cameraEnabled.toggle()
+            NotificationCenter.default.post(
+                name: Notification.Name("LCameraToggleNotification"),
+                object: nil,
+                userInfo: ["enabled": self.cameraEnabled])
+            self.updateDockFrame()
+        }
+    }
+
+    public func toggleMicrophone() {
+        DispatchQueue.main.async {
+            self.microphoneEnabled.toggle()
+            NotificationCenter.default.post(
+                name: Notification.Name("LMicrophoneToggleNotification"),
+                object: nil,
+                userInfo: ["enabled": self.microphoneEnabled])
+            self.updateDockFrame()
+        }
+    }
+    
     @objc public func showDockFromHidden() {
         DispatchQueue.main.async {
             self.isDockHidden = false
@@ -828,26 +862,38 @@ public struct MultitaskDockSwiftView: View {
     public var body: some View {
         GeometryReader { g in
             VStack(spacing: 8) {
+                // —— Permission row (always visible, NOT affected by collapse) ——
+                HStack(spacing: 8) {
+                    PermissionToggleButtonView(
+                        iconName: dockManager.cameraEnabled ? "camera.fill" : "camera.fill.badge.ellipsis",
+                        isEnabled: dockManager.cameraEnabled)
+                        .onTapGesture { dockManager.toggleCamera() }
+
+                    PermissionToggleButtonView(
+                        iconName: dockManager.microphoneEnabled ? "mic.fill" : "mic.fill.badge.ellipsis",
+                        isEnabled: dockManager.microphoneEnabled)
+                        .onTapGesture { dockManager.toggleMicrophone() }
+                }
+
+                // —— Collapse / expand area (original behavior) ——
                 if dockManager.isCollapsed {
                     CollapsedDockView(isHidden: dockManager.isDockHidden)
                         .onTapGesture {
                             dockManager.toggleDockCollapse()
                         }
                 } else {
-                    VStack(spacing: 8) {
-                        CollapseButtonView()
-                            .onTapGesture {
-                                dockManager.toggleDockCollapse()
-                            }
-                        
-                        MinimizeAllButtonView()
-                            .onTapGesture {
-                                dockManager.minimizeAllWindows()
-                            }
-                        
-                        ForEach(dockManager.apps) { app in
-                            AppIconView(app: app)
+                    CollapseButtonView()
+                        .onTapGesture {
+                            dockManager.toggleDockCollapse()
                         }
+                    
+                    MinimizeAllButtonView()
+                        .onTapGesture {
+                            dockManager.minimizeAllWindows()
+                        }
+                    
+                    ForEach(dockManager.apps) { app in
+                        AppIconView(app: app)
                     }
                 }
             }
@@ -1016,6 +1062,34 @@ struct CollapsedDockView: View {
         .scaleEffect(isHidden ? 0.9 : 1.0)
         .animation(.easeInOut(duration: 0.2), value: isHidden)
         .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveIconSize)
+    }
+}
+
+// MARK: - Permission Toggle Button View (camera / mic)
+@available(iOS 16.0, *)
+struct PermissionToggleButtonView: View {
+    let iconName: String
+    let isEnabled: Bool
+    @EnvironmentObject var dockManager: MultitaskDockManager
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(isEnabled ? Color.gray.opacity(0.8) : Color.red.opacity(0.75))
+                .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
+
+            Image(systemName: iconName)
+                .foregroundColor(.white)
+                .font(.system(size: dockManager.adaptiveIconSize * 0.4, weight: .semibold))
+                .opacity(isEnabled ? 1.0 : 0.85)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.white.opacity(isEnabled ? 0.2 : 0.35), lineWidth: 1)
+        )
+        .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration,
+                           dampingFraction: MultitaskDockManager.Constants.standardSpringDamping),
+                   value: dockManager.adaptiveIconSize)
     }
 }
 

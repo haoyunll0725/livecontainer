@@ -593,6 +593,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // hook NSUserDefault before running libraries' initializers
     NUDGuestHooksInit();
     LCStatusBarHooksInit();
+    AVFoundationGuestHooksInit();
     if ([guestAppInfo[@"helperProcessesSupport"] boolValue]) {
         NSExtensionGuestHooksInit(appBundle.bundleURL, [NSURL fileURLWithPath:newHomePath isDirectory:YES]);
     }
@@ -758,6 +759,7 @@ int LiveContainerMain(int argc, char *argv[]) {
     setenv("LC_HOME_PATH", getenv("HOME"), 0);
 
     LCStatusBarHooksInit();
+    AVFoundationGuestHooksInit();
 
     NSString *selectedApp = [lcUserDefaults stringForKey:@"selected"];
     NSString *selectedContainer = [lcUserDefaults stringForKey:@"selectedContainer"];
