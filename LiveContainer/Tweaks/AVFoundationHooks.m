@@ -2,29 +2,31 @@
 //  AVFoundationHooks.m
 //  LiveContainer
 //
-//  Hook AVCaptureDevice class methods so the Dock's camera/mic toggles
-//  can deny permissions at runtime.
+//  Block camera / microphone for guest apps at runtime when the Dock
+//  toggles are OFF. DEFAULT (enabled): everything transparent, original
+//  behavior untouched. DISABLED: deny at every entry point so no
+//  AVCaptureDevice / AVCaptureDeviceInput can be created.
 //
-//  DEFAULT (permissions ON): hooks are fully transparent — every call
-//  is forwarded to the original implementation. Nothing changes.
-//  DISABLED via Dock toggle: authorizationStatusForMediaType returns
-//  AVAuthorizationStatusDenied; requestAccessForMediaType: fakes NO.
+//  Four APIs are hooked — ALL are required:
+//    1. +authorizationStatusForMediaType:      → denied
+//    2. +requestAccessForMediaType:completion:  → fake NO
+//    3. +defaultDeviceWithMediaType:            → nil   (key!)
+//    4. -[AVCaptureDeviceInput initWithDevice:error:] → nil + error (key!)
 //
-//  Swift calls LCSetCameraEnabled() / LCSetMicrophoneEnabled() directly
-//  (declared in Tweaks.h). NO NSNotificationCenter — direct C function
-//  call to global BOOL is the fastest, simplest, most reliable path.
+//  The reference project also hooks AVAudioSession.setCategory but that
+//  causes audio capture to fail even when ENABLED on some iOS builds —
+//  intentionally skipped here.
+//
+//  Swift calls LCSetCameraEnabled() / LCSetMicrophoneEnabled() directly.
 //
 
 #import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 
 // Permission flags — YES = allow (default, transparent), NO = deny
 static BOOL gLCameraEnabled     = YES;
 static BOOL gLMicrophoneEnabled = YES;
-
-// Original implementations (captured once)
-static AVAuthorizationStatus (*orig_authStatus)(id, SEL, NSString *);
-static void (*orig_requestAccess)(id, SEL, NSString *, void(^)(BOOL));
 
 // ---------------------------------------------------------------------------
 // C setters — called DIRECTLY from Swift via Bridging Header
@@ -32,38 +34,91 @@ static void (*orig_requestAccess)(id, SEL, NSString *, void(^)(BOOL));
 void LCSetCameraEnabled(BOOL enabled) {
     gLCameraEnabled = enabled;
 }
-
 void LCSetMicrophoneEnabled(BOOL enabled) {
     gLMicrophoneEnabled = enabled;
 }
 
 // ---------------------------------------------------------------------------
-// Hook: +[AVCaptureDevice authorizationStatusForMediaType:]
+// Original implementations — captured via [cls methodForSelector:]
+// This is objc_msgSend-style, the most reliable way to grab raw IMPs.
 // ---------------------------------------------------------------------------
-static AVAuthorizationStatus hook_authStatus(id self, SEL _cmd, NSString *mediaType) {
-    BOOL *enabled = NULL;
-    if ([mediaType isEqualToString:AVMediaTypeVideo])      enabled = &gLCameraEnabled;
-    else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
+typedef int (*LC_AVAuthStatusIMP)(id, SEL, id);
+typedef void (*LC_AVRequestAccessIMP)(id, SEL, id, void (^)(BOOL));
+typedef id  (*LC_AVDefaultDeviceIMP)(id, SEL, id);
 
-    if (enabled && !*enabled) {
-        return AVAuthorizationStatusDenied;
-    }
+typedef id  (*LC_AVDeviceInputInitIMP)(id, SEL, id, NSError **);
+
+static LC_AVAuthStatusIMP    orig_authStatus;
+static LC_AVRequestAccessIMP orig_requestAccess;
+static LC_AVDefaultDeviceIMP orig_defaultDevice;
+
+static LC_AVDeviceInputInitIMP orig_deviceInputInit;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+static inline BOOL LCIsMediaTypeVideo(id mediaType) {
+    return [mediaType isEqualToString:AVMediaTypeVideo];
+}
+static inline BOOL LCIsMediaTypeAudio(id mediaType) {
+    return [mediaType isEqualToString:AVMediaTypeAudio];
+}
+
+// ---------------------------------------------------------------------------
+// Hook #1: +[AVCaptureDevice authorizationStatusForMediaType:]
+// ---------------------------------------------------------------------------
+static int hook_authStatus(id self, SEL _cmd, id mediaType) {
+    BOOL disabled = NO;
+    if (LCIsMediaTypeVideo(mediaType) && !gLCameraEnabled) disabled = YES;
+    if (LCIsMediaTypeAudio(mediaType) && !gLMicrophoneEnabled) disabled = YES;
+    if (disabled) return 2; // AVAuthorizationStatusDenied = 2 on all iOS
     return orig_authStatus(self, _cmd, mediaType);
 }
 
 // ---------------------------------------------------------------------------
-// Hook: +[AVCaptureDevice requestAccessForMediaType:completionHandler:]
+// Hook #2: +[AVCaptureDevice requestAccessForMediaType:completionHandler:]
 // ---------------------------------------------------------------------------
-static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^handler)(BOOL)) {
-    BOOL *enabled = NULL;
-    if ([mediaType isEqualToString:AVMediaTypeVideo])      enabled = &gLCameraEnabled;
-    else if ([mediaType isEqualToString:AVMediaTypeAudio]) enabled = &gLMicrophoneEnabled;
-
-    if (enabled && !*enabled) {
-        if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(NO); });
+static void hook_requestAccess(id self, SEL _cmd, id mediaType, void (^handler)(BOOL)) {
+    BOOL disabled = NO;
+    if (LCIsMediaTypeVideo(mediaType) && !gLCameraEnabled) disabled = YES;
+    if (LCIsMediaTypeAudio(mediaType) && !gLMicrophoneEnabled) disabled = YES;
+    if (disabled) {
+        if (handler) handler(NO);
         return;
     }
     orig_requestAccess(self, _cmd, mediaType, handler);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #3: +[AVCaptureDevice defaultDeviceWithMediaType:]  ← THE KEY ONE
+// Guest apps ALWAYS call this before creating AVCaptureSession.
+// Return nil → no device to configure → session cannot startRunning.
+// ---------------------------------------------------------------------------
+static id hook_defaultDevice(id self, SEL _cmd, id mediaType) {
+    BOOL disabled = NO;
+    if (LCIsMediaTypeVideo(mediaType) && !gLCameraEnabled) disabled = YES;
+    if (LCIsMediaTypeAudio(mediaType) && !gLMicrophoneEnabled) disabled = YES;
+    if (disabled) return nil;
+    return orig_defaultDevice(self, _cmd, mediaType);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #4: -[AVCaptureDeviceInput initWithDevice:error:]  ← KEY #2
+// Blocks the direct-init path when a caller already has an AVCaptureDevice.
+// ---------------------------------------------------------------------------
+static id hook_deviceInputInit(id self, SEL _cmd, id device, NSError **errorOut) {
+    if (device && [device respondsToSelector:@selector(hasMediaType:)]) {
+        BOOL blocked = NO;
+        if (!gLCameraEnabled && [device hasMediaType:AVMediaTypeVideo]) blocked = YES;
+        if (!gLMicrophoneEnabled && [device hasMediaType:AVMediaTypeAudio]) blocked = YES;
+        if (blocked) {
+            if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                          code:-1
+                                                      userInfo:@{NSLocalizedDescriptionKey: @"Camera / microphone disabled by LiveContainer"}];
+            return nil;
+        }
+    }
+    return orig_deviceInputInit(self, _cmd, device, errorOut);
 }
 
 // ---------------------------------------------------------------------------
@@ -72,32 +127,40 @@ static void hook_requestAccess(id self, SEL _cmd, NSString *mediaType, void(^han
 void AVFoundationGuestHooksInit(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        // Force AVCaptureDevice class to load so object_getClass is non-nil
-        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+        // Force framework to load
+        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+               RTLD_LAZY | RTLD_GLOBAL);
 
-        Class meta = object_getClass([AVCaptureDevice class]);
-        if (!meta) return;
+        Class AVCaptureDeviceClass    = NSClassFromString(@"AVCaptureDevice");
+        Class AVCaptureDeviceInputClass = NSClassFromString(@"AVCaptureDeviceInput");
+        if (!AVCaptureDeviceClass) return;
 
-        // Hook +authorizationStatusForMediaType:
-        {
-            Method m = class_getInstanceMethod(meta, @selector(authorizationStatusForMediaType:));
-            if (!m) return;
-            orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
-            class_replaceMethod(meta,
-                @selector(authorizationStatusForMediaType:),
-                (IMP)hook_authStatus,
-                method_getTypeEncoding(m));
-        }
+        // ---- Class method hooks (on meta-class) ----
+        orig_authStatus = (LC_AVAuthStatusIMP)
+            [AVCaptureDeviceClass methodForSelector:@selector(authorizationStatusForMediaType:)];
+        method_setImplementation(
+            class_getClassMethod(AVCaptureDeviceClass, @selector(authorizationStatusForMediaType:)),
+            (IMP)hook_authStatus);
 
-        // Hook +requestAccessForMediaType:completionHandler:
-        {
-            Method m = class_getInstanceMethod(meta, @selector(requestAccessForMediaType:completionHandler:));
-            if (!m) return;
-            orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
-            class_replaceMethod(meta,
-                @selector(requestAccessForMediaType:completionHandler:),
-                (IMP)hook_requestAccess,
-                method_getTypeEncoding(m));
+        orig_requestAccess = (LC_AVRequestAccessIMP)
+            [AVCaptureDeviceClass methodForSelector:@selector(requestAccessForMediaType:completionHandler:)];
+        method_setImplementation(
+            class_getClassMethod(AVCaptureDeviceClass, @selector(requestAccessForMediaType:completionHandler:)),
+            (IMP)hook_requestAccess);
+
+        orig_defaultDevice = (LC_AVDefaultDeviceIMP)
+            [AVCaptureDeviceClass methodForSelector:@selector(defaultDeviceWithMediaType:)];
+        method_setImplementation(
+            class_getClassMethod(AVCaptureDeviceClass, @selector(defaultDeviceWithMediaType:)),
+            (IMP)hook_defaultDevice);
+
+        // ---- Instance method hook (AVCaptureDeviceInput is a normal class) ----
+        if (AVCaptureDeviceInputClass) {
+            orig_deviceInputInit = (LC_AVDeviceInputInitIMP)
+                [AVCaptureDeviceInputClass methodForSelector:@selector(initWithDevice:error:)];
+            method_setImplementation(
+                class_getInstanceMethod(AVCaptureDeviceInputClass, @selector(initWithDevice:error:)),
+                (IMP)hook_deviceInputInit);
         }
     });
 }
