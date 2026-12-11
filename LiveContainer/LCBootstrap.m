@@ -289,6 +289,8 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     *_CFGetProcessPath() = executablePath;
     overwriteExecPath(executablePath);
     NUDGuestHooksInit();
+    LCStatusBarHooksInit();
+    AVFoundationGuestHooksInit();
     NSFMGuestExtensionHooksInit(request[@"parentContainerPath"]);
     NSURLSCGuestHooksInit();
     GuestExtensionHooksInit();

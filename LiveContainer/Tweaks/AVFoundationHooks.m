@@ -31,9 +31,16 @@ static NSString *const kLCMicDisabledKey    = @"LCVirtualMicDisabled";
 static BOOL gLCameraDisabled = NO;
 static BOOL gLMicDisabled    = NO;
 
-// Cached App Group UserDefaults — created ONCE, used by both
-// LCRefreshAVFlags (hot-path read) and LCSetCamera/MicrophoneEnabled (write)
+// Cached App Group UserDefaults — created ONCE, shared by all readers/writers
 static NSUserDefaults *gSharedDefaults = nil;
+
+static inline NSUserDefaults *LCSharedDefaults(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
+    });
+    return gSharedDefaults;
+}
 
 // ---------------------------------------------------------------------------
 // Cross-process sync: read from App Group UserDefaults on every hook call.
@@ -41,35 +48,25 @@ static NSUserDefaults *gSharedDefaults = nil;
 // to the same App Group suite name that every process reads from.
 // ---------------------------------------------------------------------------
 static void LCRefreshAVFlags(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
-    });
-    gLCameraDisabled = [gSharedDefaults boolForKey:kLCameraDisabledKey];
-    gLMicDisabled    = [gSharedDefaults boolForKey:kLCMicDisabledKey];
+    NSUserDefaults *d = LCSharedDefaults();
+    gLCameraDisabled = [d boolForKey:kLCameraDisabledKey];
+    gLMicDisabled    = [d boolForKey:kLCMicDisabledKey];
 }
 
 // ---------------------------------------------------------------------------
 // C setters — called from Swift via Bridging Header. Writes to App Group
 // UserDefaults so ALL processes (main + LiveProcess extension) see it.
-// Uses the SAME cached instance as LCRefreshAVFlags — no alloc on every toggle.
 // ---------------------------------------------------------------------------
 void LCSetCameraEnabled(BOOL enabled) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
-    });
-    [gSharedDefaults setBool:!enabled forKey:kLCameraDisabledKey];
-    [gSharedDefaults synchronize];
+    NSUserDefaults *d = LCSharedDefaults();
+    [d setBool:!enabled forKey:kLCameraDisabledKey];
+    [d synchronize];
     gLCameraDisabled = !enabled;
 }
 void LCSetMicrophoneEnabled(BOOL enabled) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        gSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
-    });
-    [gSharedDefaults setBool:!enabled forKey:kLCMicDisabledKey];
-    [gSharedDefaults synchronize];
+    NSUserDefaults *d = LCSharedDefaults();
+    [d setBool:!enabled forKey:kLCMicDisabledKey];
+    [d synchronize];
     gLMicDisabled = !enabled;
 }
 
@@ -80,7 +77,7 @@ static AVAuthorizationStatus (*orig_authStatus)(id, SEL, NSString *);
 static void (*orig_requestAccess)(id, SEL, NSString *, void(^)(BOOL));
 static AVCaptureDevice *(*orig_defaultDevice)(id, SEL, NSString *);
 static NSArray<AVCaptureDevice *> *(*orig_devicesWithMedia)(id, SEL, NSString *);
-static AVCaptureDevice *(*orig_defaultDeviceWithType)(id, SEL, void *, NSInteger, void *);
+static AVCaptureDevice *(*orig_defaultDeviceWithType)(id, SEL, NSInteger, NSInteger, NSInteger);
 static AVCaptureDeviceInput *(*orig_deviceInputInit)(id, SEL, AVCaptureDevice *, NSError **);
 
 // ---------------------------------------------------------------------------
@@ -136,10 +133,11 @@ static NSArray<AVCaptureDevice *> *hook_devicesWithMedia(id self, SEL _cmd, NSSt
 // ---------------------------------------------------------------------------
 // Hook #5: +[AVCaptureDevice defaultDeviceWithDeviceType:position:videoQuality:]
 // ---------------------------------------------------------------------------
-static AVCaptureDevice *hook_defaultDeviceWithType(id self, SEL _cmd, void *deviceType, NSInteger position, void *videoQuality) {
+static AVCaptureDevice *hook_defaultDeviceWithType(id self, SEL _cmd, NSInteger deviceType, NSInteger position, NSInteger videoQuality) {
     LCRefreshAVFlags();
-    if (gLCameraDisabled && orig_defaultDeviceWithType) return nil;
+    if (gLCameraDisabled) return nil;
     if (orig_defaultDeviceWithType) return orig_defaultDeviceWithType(self, _cmd, deviceType, position, videoQuality);
+    // hook not installed on this iOS — fall through to defaultDeviceWithMediaType:
     return nil;
 }
 
@@ -214,7 +212,7 @@ void AVFoundationGuestHooksInit(void) {
             if ([AVCaptureDevice respondsToSelector:sel]) {
                 Method m = class_getInstanceMethod(meta, sel);
                 if (m) {
-                    orig_defaultDeviceWithType = (AVCaptureDevice *(*)(id, SEL, void *, NSInteger, void *))method_getImplementation(m);
+                    orig_defaultDeviceWithType = (AVCaptureDevice *(*)(id, SEL, NSInteger, NSInteger, NSInteger))method_getImplementation(m);
                     class_replaceMethod(meta, sel, (IMP)hook_defaultDeviceWithType, method_getTypeEncoding(m));
                 }
             }
