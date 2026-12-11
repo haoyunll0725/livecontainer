@@ -6,6 +6,32 @@
 //
 import SwiftUI
 
+// MARK: - RootFullscreenContainer
+// Wrapper that drives full-screen status bar + home indicator hiding
+// from App Group UserDefaults. @AppStorage gives reactivity — toggling
+// the setting in Settings immediately updates ALL windows.
+struct RootFullscreenContainer<Content: View>: View {
+    @AppStorage("LCForceFullScreen", store: LCUtils.appGroupUserDefault) var fullscreenMode: Bool = false
+    let content: () -> Content
+
+    var body: some View {
+        content()
+            .statusBarHidden(fullscreenMode)
+            .applyPersistentOverlays(fullscreenMode)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyPersistentOverlays(_ hidden: Bool) -> some View {
+        if #available(iOS 16.0, *) {
+            self.persistentSystemOverlays(hidden ? .hidden : .automatic)
+        } else {
+            self
+        }
+    }
+}
+
 @main
 struct LiveContainerSwiftUIApp : SwiftUI.App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -113,16 +139,20 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
     var body: some Scene {
         WindowGroup(id: "Main") {
-            LCTabView()
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                .environmentObject(DataManager.shared.model)
-                .environmentObject(LCAppSortManager.shared)
+            RootFullscreenContainer {
+                LCTabView()
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                    .environmentObject(DataManager.shared.model)
+                    .environmentObject(LCAppSortManager.shared)
+            }
         }
         
         if UIApplication.shared.supportsMultipleScenes, #available(iOS 16.1, *) {
             WindowGroup(id: "appView", for: String.self) { $id in
                 if let id {
-                    MultitaskAppWindow(id: id)
+                    RootFullscreenContainer {
+                        MultitaskAppWindow(id: id)
+                    }
                 }
             }
 

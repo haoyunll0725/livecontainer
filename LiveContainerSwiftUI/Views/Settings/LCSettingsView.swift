@@ -461,23 +461,6 @@ struct LCSettingsView: View {
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
-        .onChange(of: forceFullScreen) { _ in
-            // Force all visible VCs to re-evaluate their status bar preference
-            DispatchQueue.main.async {
-                for scene in UIApplication.shared.connectedScenes {
-                    guard let ws = scene as? UIWindowScene else { continue }
-                    for window in ws.windows {
-                        window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
-                        // Also walk the presented chain
-                        var vc = window.rootViewController?.presentedViewController
-                        while vc != nil {
-                            vc?.setNeedsStatusBarAppearanceUpdate()
-                            vc = vc?.presentedViewController
-                        }
-                    }
-                }
-            }
-        }
     }
     
     func openGitHub() {
