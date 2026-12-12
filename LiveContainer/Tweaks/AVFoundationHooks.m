@@ -80,6 +80,12 @@ static NSArray<AVCaptureDevice *> *(*orig_devicesWithMedia)(id, SEL, NSString *)
 static AVCaptureDevice *(*orig_defaultDeviceWithType)(id, SEL, NSInteger, NSInteger, NSInteger);
 static AVCaptureDeviceInput *(*orig_deviceInputInit)(id, SEL, AVCaptureDevice *, NSError **);
 
+// AVAudioSession hooks — block audio session activation when mic disabled.
+// This prevents the Control Center "microphone in use" indicator from
+// lighting up even when all AVCaptureDevice paths are already blocked.
+static BOOL (*orig_setActive)(id, SEL, BOOL, NSError **);
+static BOOL (*orig_setCategory)(id, SEL, NSString *, NSString *, NSUInteger, NSError **);
+
 // ---------------------------------------------------------------------------
 // Helpers — call LCRefreshAVFlags() on entry so cross-process state
 // is always up-to-date before we check anything.
@@ -160,6 +166,45 @@ static AVCaptureDeviceInput *hook_deviceInputInit(id self, SEL _cmd, AVCaptureDe
 }
 
 // ---------------------------------------------------------------------------
+// Hook #7: -[AVAudioSession setActive:error:]
+// Block session activation when mic disabled — this is what the Control
+// Center "microphone in use" indicator actually watches. Even if all
+// AVCaptureDevice paths return nil/denied, an AVAudioSession successfully
+// setActive:YES will still light up the mic indicator.
+// ---------------------------------------------------------------------------
+static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
+    LCRefreshAVFlags();
+    if (active && gLMicDisabled) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
+    }
+    return orig_setActive(self, _cmd, active, errorOut);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #8: -[AVAudioSession setCategory:mode:options:error:]
+// Block record-capable categories when mic disabled — prevents apps from
+// silently switching to .record or .playAndRecord after we denied setActive.
+// Only blocks categories that CAN record; .playback and similar pass through.
+// ---------------------------------------------------------------------------
+static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
+    LCRefreshAVFlags();
+    if (gLMicDisabled && (
+        [category isEqualToString:AVAudioSessionCategoryRecord] ||
+        [category isEqualToString:AVAudioSessionCategoryPlayAndRecord] ||
+        [category isEqualToString:AVAudioSessionCategoryMultiRoute]
+    )) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
+    }
+    return orig_setCategory(self, _cmd, category, mode, options, errorOut);
+}
+
+// ---------------------------------------------------------------------------
 // Public init — object_getClass(meta) + class_replaceMethod
 // ---------------------------------------------------------------------------
 void AVFoundationGuestHooksInit(void) {
@@ -227,6 +272,32 @@ void AVFoundationGuestHooksInit(void) {
                     orig_deviceInputInit = (AVCaptureDeviceInput *(*)(id, SEL, AVCaptureDevice *, NSError **))method_getImplementation(m);
                     class_replaceMethod(inputClass, @selector(initWithDevice:error:),
                         (IMP)hook_deviceInputInit, method_getTypeEncoding(m));
+                }
+            }
+        }
+
+        // 7. -[AVAudioSession setActive:error:]  (instance method on AVAudioSession)
+        {
+            Class sessClass = NSClassFromString(@"AVAudioSession");
+            if (sessClass) {
+                Method m = class_getInstanceMethod(sessClass, @selector(setActive:error:));
+                if (m) {
+                    orig_setActive = (BOOL (*)(id, SEL, BOOL, NSError **))method_getImplementation(m);
+                    class_replaceMethod(sessClass, @selector(setActive:error:),
+                        (IMP)hook_setActive, method_getTypeEncoding(m));
+                }
+            }
+        }
+
+        // 8. -[AVAudioSession setCategory:mode:options:error:]  (instance method)
+        {
+            Class sessClass = NSClassFromString(@"AVAudioSession");
+            if (sessClass) {
+                Method m = class_getInstanceMethod(sessClass, @selector(setCategory:mode:options:error:));
+                if (m) {
+                    orig_setCategory = (BOOL (*)(id, SEL, NSString *, NSString *, NSUInteger, NSError **))method_getImplementation(m);
+                    class_replaceMethod(sessClass, @selector(setCategory:mode:options:error:),
+                        (IMP)hook_setCategory, method_getTypeEncoding(m));
                 }
             }
         }
