@@ -49,8 +49,20 @@ static inline NSUserDefaults *LCSharedDefaults(void) {
 // ---------------------------------------------------------------------------
 static void LCRefreshAVFlags(void) {
     NSUserDefaults *d = LCSharedDefaults();
+    BOOL newMicDisabled = [d boolForKey:kLCMicDisabledKey];
     gLCameraDisabled = [d boolForKey:kLCameraDisabledKey];
-    gLMicDisabled    = [d boolForKey:kLCMicDisabledKey];
+
+    // Mic just got disabled — proactively deactivate any already-active
+    // AVAudioSession in THIS process. Must dispatch_async so we never
+    // call setActive:NO from inside a hook or during hook init (that
+    // caused a crash before). The next runloop iteration is safe.
+    if (!gLMicDisabled && newMicDisabled) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSError *err = nil;
+            [[AVAudioSession sharedInstance] setActive:NO error:&err];
+        });
+    }
+    gLMicDisabled = newMicDisabled;
 }
 
 // ---------------------------------------------------------------------------
@@ -68,6 +80,15 @@ void LCSetMicrophoneEnabled(BOOL enabled) {
     [d setBool:!enabled forKey:kLCMicDisabledKey];
     [d synchronize];
     gLMicDisabled = !enabled;
+
+    // Deactivate existing session (if any) in this process.
+    // dispatch_async avoids calling setActive:NO from inside a hook.
+    if (!enabled) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSError *err = nil;
+            [[AVAudioSession sharedInstance] setActive:NO error:&err];
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
