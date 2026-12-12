@@ -238,37 +238,41 @@ void AVFoundationGuestHooksInit(void) {
         // 1. +authorizationStatusForMediaType:
         {
             Method m = class_getInstanceMethod(meta, @selector(authorizationStatusForMediaType:));
-            if (!m) return;
-            orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
-            class_replaceMethod(meta, @selector(authorizationStatusForMediaType:),
-                (IMP)hook_authStatus, method_getTypeEncoding(m));
+            if (m) {
+                orig_authStatus = (AVAuthorizationStatus (*)(id, SEL, NSString *))method_getImplementation(m);
+                class_replaceMethod(meta, @selector(authorizationStatusForMediaType:),
+                    (IMP)hook_authStatus, method_getTypeEncoding(m));
+            }
         }
 
         // 2. +requestAccessForMediaType:completionHandler:
         {
             Method m = class_getInstanceMethod(meta, @selector(requestAccessForMediaType:completionHandler:));
-            if (!m) return;
-            orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
-            class_replaceMethod(meta, @selector(requestAccessForMediaType:completionHandler:),
-                (IMP)hook_requestAccess, method_getTypeEncoding(m));
+            if (m) {
+                orig_requestAccess = (void (*)(id, SEL, NSString *, void(^)(BOOL)))method_getImplementation(m);
+                class_replaceMethod(meta, @selector(requestAccessForMediaType:completionHandler:),
+                    (IMP)hook_requestAccess, method_getTypeEncoding(m));
+            }
         }
 
         // 3. +defaultDeviceWithMediaType:
         {
             Method m = class_getInstanceMethod(meta, @selector(defaultDeviceWithMediaType:));
-            if (!m) return;
-            orig_defaultDevice = (AVCaptureDevice *(*)(id, SEL, NSString *))method_getImplementation(m);
-            class_replaceMethod(meta, @selector(defaultDeviceWithMediaType:),
-                (IMP)hook_defaultDevice, method_getTypeEncoding(m));
+            if (m) {
+                orig_defaultDevice = (AVCaptureDevice *(*)(id, SEL, NSString *))method_getImplementation(m);
+                class_replaceMethod(meta, @selector(defaultDeviceWithMediaType:),
+                    (IMP)hook_defaultDevice, method_getTypeEncoding(m));
+            }
         }
 
         // 4. +devicesWithMediaType:
         {
             Method m = class_getInstanceMethod(meta, @selector(devicesWithMediaType:));
-            if (!m) return;
-            orig_devicesWithMedia = (NSArray<AVCaptureDevice *> *(*)(id, SEL, NSString *))method_getImplementation(m);
-            class_replaceMethod(meta, @selector(devicesWithMediaType:),
-                (IMP)hook_devicesWithMedia, method_getTypeEncoding(m));
+            if (m) {
+                orig_devicesWithMedia = (NSArray<AVCaptureDevice *> *(*)(id, SEL, NSString *))method_getImplementation(m);
+                class_replaceMethod(meta, @selector(devicesWithMediaType:),
+                    (IMP)hook_devicesWithMedia, method_getTypeEncoding(m));
+            }
         }
 
         // 5. +defaultDeviceWithDeviceType:position:videoQuality:  (iOS 10+)
