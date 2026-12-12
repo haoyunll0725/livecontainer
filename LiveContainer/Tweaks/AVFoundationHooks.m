@@ -49,20 +49,8 @@ static inline NSUserDefaults *LCSharedDefaults(void) {
 // ---------------------------------------------------------------------------
 static void LCRefreshAVFlags(void) {
     NSUserDefaults *d = LCSharedDefaults();
-    BOOL newMicDisabled = [d boolForKey:kLCMicDisabledKey];
     gLCameraDisabled = [d boolForKey:kLCameraDisabledKey];
-
-    // Mic just got disabled in THIS process — proactively deactivate any
-    // already-active AVAudioSession. This is the only way to turn off the
-    // Control Center mic indicator that lit up while mic was ON.
-    //
-    // Covers both processes: main app AND LiveProcess extension — each
-    // process catches this transition independently when its hooks fire.
-    if (!gLMicDisabled && newMicDisabled) {
-        NSError *err = nil;
-        [[AVAudioSession sharedInstance] setActive:NO error:&err];
-    }
-    gLMicDisabled = newMicDisabled;
+    gLMicDisabled    = [d boolForKey:kLCMicDisabledKey];
 }
 
 // ---------------------------------------------------------------------------
@@ -80,15 +68,6 @@ void LCSetMicrophoneEnabled(BOOL enabled) {
     [d setBool:!enabled forKey:kLCMicDisabledKey];
     [d synchronize];
     gLMicDisabled = !enabled;
-
-    // CRITICAL: if the guest app already has an AVAudioSession active
-    // (mic was ON when app started), just intercepting future setActive:YES
-    // won't turn off the Control Center indicator. We MUST deactivate the
-    // session NOW so the indicator goes dark immediately.
-    if (!enabled) {
-        NSError *err = nil;
-        [[AVAudioSession sharedInstance] setActive:NO error:&err];
-    }
 }
 
 // ---------------------------------------------------------------------------
