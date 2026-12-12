@@ -131,7 +131,16 @@ static AVCaptureDeviceInput *(*orig_deviceInputInit)(id, SEL, AVCaptureDevice *,
 // AVAudioSession hooks — block audio session activation when mic disabled.
 // This prevents the Control Center "microphone in use" indicator from
 // lighting up even when all AVCaptureDevice paths are already blocked.
+//
+// AVAudioSession has MULTIPLE overloaded setActive/setCategory methods.
+// We must hook EVERY variant or apps will use an unhooked one:
+//   setActive:error:              iOS 2+   ← original
+//   setActive:withOptions:error:  iOS 11+  ← MODERN APPS USE THIS!
+//   setCategory:error:            iOS 2+   ← simplified
+//   setCategory:mode:options:error: iOS 10+ ← original
 static BOOL (*orig_setActive)(id, SEL, BOOL, NSError **);
+static BOOL (*orig_setActiveWithOptions)(id, SEL, BOOL, NSUInteger, NSError **);
+static BOOL (*orig_setCategorySimple)(id, SEL, NSString *, NSError **);
 static BOOL (*orig_setCategory)(id, SEL, NSString *, NSString *, NSUInteger, NSError **);
 
 // ---------------------------------------------------------------------------
@@ -230,25 +239,12 @@ static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
 }
 
 // ---------------------------------------------------------------------------
-// Hook #7: -[AVAudioSession setActive:error:]
-// Block session activation when mic disabled — but ONLY if the current
-// session category actually needs the mic. If the app is using a pure-
-// playback category (.playback, .ambient, .soloAmbient) we MUST let
-// setActive:YES through or music/video playback breaks.
-// ---------------------------------------------------------------------------
-// Hook #7: -[AVAudioSession setActive:error:]
-// When mic disabled: block setActive:YES UNLESS the current category is a
-// known pure-playback category. This is the inverse of the old logic —
-// the old code checked "does this category need the mic?" but that fails
-// when the app calls setActive BEFORE setCategory (default category is
-// soloAmbient which also doesn't need mic → hook #7放行 → session 激活 →
-// 指示器亮了 → 然后 setCategory 被 hook #8 拦截但已来不及)。
-//
-// Pure-playback categories that MUST pass through (video/music playback):
-//   Playback, Ambient
+// Shared: pure-playback categories that MUST pass through unconditionally.
+// Used by ALL setActive variants (regardless of which original method
+// the app calls — we check category uniformly).
 // soloAmbient is intentionally NOT whitelisted — it's the DEFAULT value
-// and an app that hasn't explicitly set a category before setActive is
-// almost always about to set a record-capable one.
+// before any setCategory call, and a real pure-playback app would have
+// explicitly set Playback or Ambient first.
 // ---------------------------------------------------------------------------
 static inline BOOL LCIsPurePlaybackCategory(NSString *category) {
     if (category.length == 0) return NO;
@@ -256,40 +252,77 @@ static inline BOOL LCIsPurePlaybackCategory(NSString *category) {
         || [category isEqualToString:AVAudioSessionCategoryAmbient];
 }
 
+// Shared: called by ALL setActive:YES hook variants. If returns YES the
+// hook should block; if NO the hook should let through.
+static inline BOOL LCShouldBlockSetActive(BOOL active) {
+    if (!active || !gLMicDisabled) return NO;
+    NSString *currentCategory = [AVAudioSession sharedInstance].category;
+    return !LCIsPurePlaybackCategory(currentCategory);
+}
+
+// Shared: called by ALL setCategory hook variants.
+static inline BOOL LCShouldBlockSetCategory(NSString *category) {
+    return gLMicDisabled && LCCategoryNeedsMicrophone(category);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #7a: -[AVAudioSession setActive:error:]  (iOS 2+)
+// ---------------------------------------------------------------------------
 static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
     LCRefreshAVFlags();
-    if (active && gLMicDisabled) {
-        NSString *currentCategory = [AVAudioSession sharedInstance].category;
-        if (!LCIsPurePlaybackCategory(currentCategory)) {
-            // NOT a pure-playback category — block. Covers:
-            //   - record-capable categories already set (Record, PlayAndRecord, etc.)
-            //   - default soloAmbient (app hasn't set category yet — block proactively)
-            if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
-                                                          code:-1
-                                                      userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
-            return NO;
-        }
-        // Pure-playback category — let through so video/music playback still works
+    if (LCShouldBlockSetActive(active)) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
     }
     return orig_setActive(self, _cmd, active, errorOut);
 }
 
 // ---------------------------------------------------------------------------
-// Hook #8: -[AVAudioSession setCategory:mode:options:error:]
-// Block ALL record-capable categories when mic disabled — prevents apps from
-// silently switching to a record-capable category after we denied setActive.
-// Pure-playback categories (.playback, .ambient, .soloAmbient) pass through
-// regardless of mic state — music/video playback must never break.
+// Hook #7b: -[AVAudioSession setActive:withOptions:error:]  (iOS 11+)
+// MODERN APPS PREFER THIS — with "notifyOthersOnDeactivation" option.
+// Without hooking this, setActive:YES bypasses all our hooks on iOS 11+.
+// ---------------------------------------------------------------------------
+static BOOL hook_setActiveWithOptions(id self, SEL _cmd, BOOL active, NSUInteger options, NSError **errorOut) {
+    LCRefreshAVFlags();
+    if (LCShouldBlockSetActive(active)) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
+    }
+    return orig_setActiveWithOptions(self, _cmd, active, options, errorOut);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #8a: -[AVAudioSession setCategory:mode:options:error:]  (iOS 10+)
 // ---------------------------------------------------------------------------
 static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
     LCRefreshAVFlags();
-    if (gLMicDisabled && LCCategoryNeedsMicrophone(category)) {
+    if (LCShouldBlockSetCategory(category)) {
         if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
                                                       code:-1
                                                   userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
         return NO;
     }
     return orig_setCategory(self, _cmd, category, mode, options, errorOut);
+}
+
+// ---------------------------------------------------------------------------
+// Hook #8b: -[AVAudioSession setCategory:error:]  (iOS 2+, simplified)
+// Older apps or apps that don't need mode/options use this.
+// Without hooking this, setCategory:PlayAndRecord bypasses hook #8a.
+// ---------------------------------------------------------------------------
+static BOOL hook_setCategorySimple(id self, SEL _cmd, NSString *category, NSError **errorOut) {
+    LCRefreshAVFlags();
+    if (LCShouldBlockSetCategory(category)) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
+    }
+    return orig_setCategorySimple(self, _cmd, category, errorOut);
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +398,7 @@ void AVFoundationGuestHooksInit(void) {
 
         // 6. -[AVCaptureDeviceInput initWithDevice:error:]
         {
-            Class inputClass = NSClassFromString(@"AVCaptureDeviceInput");
+            Class inputClass = [AVCaptureDeviceInput class];
             if (inputClass) {
                 Method m = class_getInstanceMethod(inputClass, @selector(initWithDevice:error:));
                 if (m) {
@@ -376,29 +409,45 @@ void AVFoundationGuestHooksInit(void) {
             }
         }
 
-        // 7. -[AVAudioSession setActive:error:]  (instance method on AVAudioSession)
+        // 7a. -[AVAudioSession setActive:error:]  (iOS 2+)
         {
-            Class sessClass = NSClassFromString(@"AVAudioSession");
-            if (sessClass) {
-                Method m = class_getInstanceMethod(sessClass, @selector(setActive:error:));
-                if (m) {
-                    orig_setActive = (BOOL (*)(id, SEL, BOOL, NSError **))method_getImplementation(m);
-                    class_replaceMethod(sessClass, @selector(setActive:error:),
-                        (IMP)hook_setActive, method_getTypeEncoding(m));
-                }
+            Method m = class_getInstanceMethod([AVAudioSession class], @selector(setActive:error:));
+            if (m) {
+                orig_setActive = (BOOL (*)(id, SEL, BOOL, NSError **))method_getImplementation(m);
+                class_replaceMethod([AVAudioSession class], @selector(setActive:error:),
+                    (IMP)hook_setActive, method_getTypeEncoding(m));
             }
         }
 
-        // 8. -[AVAudioSession setCategory:mode:options:error:]  (instance method)
+        // 7b. -[AVAudioSession setActive:withOptions:error:]  (iOS 11+)
+        // MODERN APPS USE THIS — unhooked = 100% bypass on iOS 11+
         {
-            Class sessClass = NSClassFromString(@"AVAudioSession");
-            if (sessClass) {
-                Method m = class_getInstanceMethod(sessClass, @selector(setCategory:mode:options:error:));
-                if (m) {
-                    orig_setCategory = (BOOL (*)(id, SEL, NSString *, NSString *, NSUInteger, NSError **))method_getImplementation(m);
-                    class_replaceMethod(sessClass, @selector(setCategory:mode:options:error:),
-                        (IMP)hook_setCategory, method_getTypeEncoding(m));
-                }
+            SEL sel = NSSelectorFromString(@"setActive:withOptions:error:");
+            Method m = class_getInstanceMethod([AVAudioSession class], sel);
+            if (m) {
+                orig_setActiveWithOptions = (BOOL (*)(id, SEL, BOOL, NSUInteger, NSError **))method_getImplementation(m);
+                class_replaceMethod([AVAudioSession class], sel,
+                    (IMP)hook_setActiveWithOptions, method_getTypeEncoding(m));
+            }
+        }
+
+        // 8a. -[AVAudioSession setCategory:mode:options:error:]  (iOS 10+)
+        {
+            Method m = class_getInstanceMethod([AVAudioSession class], @selector(setCategory:mode:options:error:));
+            if (m) {
+                orig_setCategory = (BOOL (*)(id, SEL, NSString *, NSString *, NSUInteger, NSError **))method_getImplementation(m);
+                class_replaceMethod([AVAudioSession class], @selector(setCategory:mode:options:error:),
+                    (IMP)hook_setCategory, method_getTypeEncoding(m));
+            }
+        }
+
+        // 8b. -[AVAudioSession setCategory:error:]  (iOS 2+, simplified)
+        {
+            Method m = class_getInstanceMethod([AVAudioSession class], @selector(setCategory:error:));
+            if (m) {
+                orig_setCategorySimple = (BOOL (*)(id, SEL, NSString *, NSError **))method_getImplementation(m);
+                class_replaceMethod([AVAudioSession class], @selector(setCategory:error:),
+                    (IMP)hook_setCategorySimple, method_getTypeEncoding(m));
             }
         }
 
