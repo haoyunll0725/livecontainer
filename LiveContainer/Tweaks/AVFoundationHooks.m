@@ -236,16 +236,40 @@ static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
 // playback category (.playback, .ambient, .soloAmbient) we MUST let
 // setActive:YES through or music/video playback breaks.
 // ---------------------------------------------------------------------------
+// Hook #7: -[AVAudioSession setActive:error:]
+// When mic disabled: block setActive:YES UNLESS the current category is a
+// known pure-playback category. This is the inverse of the old logic —
+// the old code checked "does this category need the mic?" but that fails
+// when the app calls setActive BEFORE setCategory (default category is
+// soloAmbient which also doesn't need mic → hook #7放行 → session 激活 →
+// 指示器亮了 → 然后 setCategory 被 hook #8 拦截但已来不及)。
+//
+// Pure-playback categories that MUST pass through (video/music playback):
+//   Playback, Ambient
+// soloAmbient is intentionally NOT whitelisted — it's the DEFAULT value
+// and an app that hasn't explicitly set a category before setActive is
+// almost always about to set a record-capable one.
+// ---------------------------------------------------------------------------
+static inline BOOL LCIsPurePlaybackCategory(NSString *category) {
+    if (category.length == 0) return NO;
+    return [category isEqualToString:AVAudioSessionCategoryPlayback]
+        || [category isEqualToString:AVAudioSessionCategoryAmbient];
+}
+
 static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
     LCRefreshAVFlags();
     if (active && gLMicDisabled) {
         NSString *currentCategory = [AVAudioSession sharedInstance].category;
-        if (LCCategoryNeedsMicrophone(currentCategory)) {
+        if (!LCIsPurePlaybackCategory(currentCategory)) {
+            // NOT a pure-playback category — block. Covers:
+            //   - record-capable categories already set (Record, PlayAndRecord, etc.)
+            //   - default soloAmbient (app hasn't set category yet — block proactively)
             if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
                                                           code:-1
                                                       userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
             return NO;
         }
+        // Pure-playback category — let through so video/music playback still works
     }
     return orig_setActive(self, _cmd, active, errorOut);
 }
@@ -274,7 +298,15 @@ static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mo
 void AVFoundationGuestHooksInit(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        // FORCE LOAD both classes BEFORE NSClassFromString.
+        // NSClassFromString cannot find an ObjC class that hasn't been
+        // +loaded yet — it returns nil. AVCaptureDevice loads on its
+        // own when we call authorizationStatusForMediaType:, but
+        // AVAudioSession is lazy and stays unloaded until sharedInstance
+        // is touched. Without this, hooks #7/#8 silently never install
+        // and orig_setActive stays NULL.
         [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+        (void)[AVAudioSession sharedInstance];
 
         Class meta = object_getClass([AVCaptureDevice class]);
         if (!meta) return;
