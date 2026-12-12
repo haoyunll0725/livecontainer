@@ -185,23 +185,33 @@ static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
 
 // ---------------------------------------------------------------------------
 // Hook #8: -[AVAudioSession setCategory:mode:options:error:]
-// Block record-capable categories when mic disabled — prevents apps from
-// silently switching to .record or .playAndRecord after we denied setActive.
-// Only blocks categories that CAN record; .playback and similar pass through.
+// Block ALL record-capable categories when mic disabled — prevents apps from
+// silently switching to a record-capable category after we denied setActive.
+// Pure-playback categories (.playback, .ambient, .soloAmbient) pass through
+// regardless of mic state — music/video playback must never break.
 // ---------------------------------------------------------------------------
 static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
     LCRefreshAVFlags();
-    if (gLMicDisabled && (
-        [category isEqualToString:AVAudioSessionCategoryRecord] ||
-        [category isEqualToString:AVAudioSessionCategoryPlayAndRecord] ||
-        [category isEqualToString:AVAudioSessionCategoryMultiRoute]
-    )) {
+    if (gLMicDisabled && LCCategoryNeedsMicrophone(category)) {
         if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
                                                       code:-1
                                                   userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
         return NO;
     }
     return orig_setCategory(self, _cmd, category, mode, options, errorOut);
+}
+
+// Returns YES for ANY AVAudioSession category that can capture from the mic.
+// Keep in sync with Apple's docs — when iOS adds a new record-capable category,
+// add it here too. Pure-playback categories always return NO.
+static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
+    if (category.length == 0) return NO;
+    return [category isEqualToString:AVAudioSessionCategoryRecord]          // 2.0
+        || [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]   // 2.0
+        || [category isEqualToString:AVAudioSessionCategoryMultiRoute]       // 6.0
+        || [category isEqualToString:AVAudioSessionCategoryVoiceChat]       // 7.0 — VoIP
+        || [category isEqualToString:AVAudioSessionCategoryVideoChat]       // 10.0 — FaceTime
+        || [category isEqualToString:AVAudioSessionCategoryMeasurement];     // 6.0 — audio analysis
 }
 
 // ---------------------------------------------------------------------------
