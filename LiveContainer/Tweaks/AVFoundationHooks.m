@@ -180,9 +180,9 @@ static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
     return [category isEqualToString:AVAudioSessionCategoryRecord]          // 2.0
         || [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]   // 2.0
         || [category isEqualToString:AVAudioSessionCategoryMultiRoute]       // 6.0
-        || [category isEqualToString:AVAudioSessionCategoryVoiceChat]       // 7.0 — VoIP
-        || [category isEqualToString:AVAudioSessionCategoryVideoChat]       // 10.0 — FaceTime
-        || [category isEqualToString:AVAudioSessionCategoryMeasurement];     // 6.0 — audio analysis
+        || [category isEqualToString:@"AVAudioSessionCategoryVoiceChat"]    // 7.0 — VoIP (const removed iOS 17+ SDK)
+        || [category isEqualToString:@"AVAudioSessionCategoryVideoChat"]     // 10.0 — FaceTime (const removed iOS 17+ SDK)
+        || [category isEqualToString:@"AVAudioSessionCategoryMeasurement"];  // 6.0 — audio analysis (const removed iOS 17+ SDK)
 }
 
 // ---------------------------------------------------------------------------
