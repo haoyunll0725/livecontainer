@@ -194,16 +194,6 @@ static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
 // Pure-playback categories (.playback, .ambient, .soloAmbient) pass through
 // regardless of mic state — music/video playback must never break.
 // ---------------------------------------------------------------------------
-static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
-    LCRefreshAVFlags();
-    if (gLMicDisabled && LCCategoryNeedsMicrophone(category)) {
-        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
-                                                      code:-1
-                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
-        return NO;
-    }
-    return orig_setCategory(self, _cmd, category, mode, options, errorOut);
-}
 
 // Returns YES for ANY AVAudioSession category that can capture from the mic.
 // Keep in sync with Apple's docs — when iOS adds a new record-capable category,
@@ -216,6 +206,17 @@ static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
         || [category isEqualToString:AVAudioSessionCategoryVoiceChat]       // 7.0 — VoIP
         || [category isEqualToString:AVAudioSessionCategoryVideoChat]       // 10.0 — FaceTime
         || [category isEqualToString:AVAudioSessionCategoryMeasurement];     // 6.0 — audio analysis
+}
+
+static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
+    LCRefreshAVFlags();
+    if (gLMicDisabled && LCCategoryNeedsMicrophone(category)) {
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                      code:-1
+                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+        return NO;
+    }
+    return orig_setCategory(self, _cmd, category, mode, options, errorOut);
 }
 
 // ---------------------------------------------------------------------------
