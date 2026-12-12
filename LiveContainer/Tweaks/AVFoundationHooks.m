@@ -77,7 +77,11 @@ static AVAuthorizationStatus (*orig_authStatus)(id, SEL, NSString *);
 static void (*orig_requestAccess)(id, SEL, NSString *, void(^)(BOOL));
 static AVCaptureDevice *(*orig_defaultDevice)(id, SEL, NSString *);
 static NSArray<AVCaptureDevice *> *(*orig_devicesWithMedia)(id, SEL, NSString *);
-static AVCaptureDevice *(*orig_defaultDeviceWithType)(id, SEL, NSInteger, NSInteger, NSInteger);
+// Hook #5 signature matches Apple exactly:
+//   deviceType   = AVCaptureDeviceType (NSString *const, iOS 13+ string enum)
+//   position     = AVCaptureDevicePosition (NS_ENUM(NSInteger))
+//   videoQuality = AVCaptureDeviceVideoQuality (NS_ENUM(NSInteger))
+static AVCaptureDevice *(*orig_defaultDeviceWithType)(id, SEL, NSString *, NSInteger, NSInteger);
 static AVCaptureDeviceInput *(*orig_deviceInputInit)(id, SEL, AVCaptureDevice *, NSError **);
 
 // AVAudioSession hooks — block audio session activation when mic disabled.
@@ -139,7 +143,7 @@ static NSArray<AVCaptureDevice *> *hook_devicesWithMedia(id self, SEL _cmd, NSSt
 // ---------------------------------------------------------------------------
 // Hook #5: +[AVCaptureDevice defaultDeviceWithDeviceType:position:videoQuality:]
 // ---------------------------------------------------------------------------
-static AVCaptureDevice *hook_defaultDeviceWithType(id self, SEL _cmd, NSInteger deviceType, NSInteger position, NSInteger videoQuality) {
+static AVCaptureDevice *hook_defaultDeviceWithType(id self, SEL _cmd, NSString *deviceType, NSInteger position, NSInteger videoQuality) {
     LCRefreshAVFlags();
     if (gLCameraDisabled) return nil;
     if (orig_defaultDeviceWithType) return orig_defaultDeviceWithType(self, _cmd, deviceType, position, videoQuality);
@@ -267,7 +271,7 @@ void AVFoundationGuestHooksInit(void) {
             if ([AVCaptureDevice respondsToSelector:sel]) {
                 Method m = class_getInstanceMethod(meta, sel);
                 if (m) {
-                    orig_defaultDeviceWithType = (AVCaptureDevice *(*)(id, SEL, NSInteger, NSInteger, NSInteger))method_getImplementation(m);
+                    orig_defaultDeviceWithType = (AVCaptureDevice *(*)(id, SEL, NSString *, NSInteger, NSInteger))method_getImplementation(m);
                     class_replaceMethod(meta, sel, (IMP)hook_defaultDeviceWithType, method_getTypeEncoding(m));
                 }
             }
