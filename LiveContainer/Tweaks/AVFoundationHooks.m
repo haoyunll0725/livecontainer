@@ -170,19 +170,38 @@ static AVCaptureDeviceInput *hook_deviceInputInit(id self, SEL _cmd, AVCaptureDe
 }
 
 // ---------------------------------------------------------------------------
+// Shared helper: YES = AVAudioSession category can capture from the mic.
+// Used by BOTH hook #7 (setActive) and hook #8 (setCategory).
+// Keep in sync with Apple's docs — when iOS adds a new record-capable category,
+// add it here too. Pure-playback categories always return NO.
+// ---------------------------------------------------------------------------
+static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
+    if (category.length == 0) return NO;
+    return [category isEqualToString:AVAudioSessionCategoryRecord]          // 2.0
+        || [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]   // 2.0
+        || [category isEqualToString:AVAudioSessionCategoryMultiRoute]       // 6.0
+        || [category isEqualToString:AVAudioSessionCategoryVoiceChat]       // 7.0 — VoIP
+        || [category isEqualToString:AVAudioSessionCategoryVideoChat]       // 10.0 — FaceTime
+        || [category isEqualToString:AVAudioSessionCategoryMeasurement];     // 6.0 — audio analysis
+}
+
+// ---------------------------------------------------------------------------
 // Hook #7: -[AVAudioSession setActive:error:]
-// Block session activation when mic disabled — this is what the Control
-// Center "microphone in use" indicator actually watches. Even if all
-// AVCaptureDevice paths return nil/denied, an AVAudioSession successfully
-// setActive:YES will still light up the mic indicator.
+// Block session activation when mic disabled — but ONLY if the current
+// session category actually needs the mic. If the app is using a pure-
+// playback category (.playback, .ambient, .soloAmbient) we MUST let
+// setActive:YES through or music/video playback breaks.
 // ---------------------------------------------------------------------------
 static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
     LCRefreshAVFlags();
     if (active && gLMicDisabled) {
-        if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
-                                                      code:-1
-                                                  userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
-        return NO;
+        NSString *currentCategory = [AVAudioSession sharedInstance].category;
+        if (LCCategoryNeedsMicrophone(currentCategory)) {
+            if (errorOut) *errorOut = [NSError errorWithDomain:@"LiveContainer.AVFoundation"
+                                                          code:-1
+                                                      userInfo:@{NSLocalizedDescriptionKey: @"Microphone disabled by LiveContainer"}];
+            return NO;
+        }
     }
     return orig_setActive(self, _cmd, active, errorOut);
 }
@@ -194,20 +213,6 @@ static BOOL hook_setActive(id self, SEL _cmd, BOOL active, NSError **errorOut) {
 // Pure-playback categories (.playback, .ambient, .soloAmbient) pass through
 // regardless of mic state — music/video playback must never break.
 // ---------------------------------------------------------------------------
-
-// Returns YES for ANY AVAudioSession category that can capture from the mic.
-// Keep in sync with Apple's docs — when iOS adds a new record-capable category,
-// add it here too. Pure-playback categories always return NO.
-static inline BOOL LCCategoryNeedsMicrophone(NSString *category) {
-    if (category.length == 0) return NO;
-    return [category isEqualToString:AVAudioSessionCategoryRecord]          // 2.0
-        || [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]   // 2.0
-        || [category isEqualToString:AVAudioSessionCategoryMultiRoute]       // 6.0
-        || [category isEqualToString:AVAudioSessionCategoryVoiceChat]       // 7.0 — VoIP
-        || [category isEqualToString:AVAudioSessionCategoryVideoChat]       // 10.0 — FaceTime
-        || [category isEqualToString:AVAudioSessionCategoryMeasurement];     // 6.0 — audio analysis
-}
-
 static BOOL hook_setCategory(id self, SEL _cmd, NSString *category, NSString *mode, NSUInteger options, NSError **errorOut) {
     LCRefreshAVFlags();
     if (gLMicDisabled && LCCategoryNeedsMicrophone(category)) {
