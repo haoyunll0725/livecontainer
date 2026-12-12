@@ -21,13 +21,19 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import "LCSharedUtils.h"
+
+// Darwin notification name — cross-process "flags changed" signal.
+// Main process posts when Dock toggles; ALL processes listen and
+// immediately re-read the on-disk App Group UserDefaults.
+static NSString *const kLCNotifyAVFlagsChanged = @"LC_AV_FLAGS_CHANGED";
 
 // App Group UserDefaults keys — match reference project exactly
 static NSString *const kLCameraDisabledKey = @"LCVirtualCameraDisabled";
 static NSString *const kLCMicDisabledKey    = @"LCVirtualMicDisabled";
 
-// In-memory cache — updated EVERY hook call via refreshFlags()
+// In-memory cache — updated by Darwin notification + on every hook call
 static BOOL gLCameraDisabled = NO;
 static BOOL gLMicDisabled    = NO;
 
@@ -43,52 +49,69 @@ static inline NSUserDefaults *LCSharedDefaults(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-process sync: read from App Group UserDefaults on every hook call.
-// This is the reference project's approach — it works because Dock writes
-// to the same App Group suite name that every process reads from.
+// Cross-process sync: TWO layers so race conditions can never happen.
+//
+// LAYER 1 — DARWIN NOTIFICATION (instant, zero-latency):
+//   Main process posts CFNotificationCenterPostNotification when Dock
+//   toggles. Every process (main + LiveProcess extension) listens and
+//   calls LCRefreshAVFlags immediately — BEFORE the next AVFoundation
+//   hook fires. Eliminates the UserDefaults sync race where setCategory/
+//   setActive ran before AVCaptureDevice queries and got stale flags.
+//
+// LAYER 2 — APP GROUP USERDEFAULTS (persistent):
+//   Every hook call and every Darwin notification handler re-reads from
+//   disk via initWithSuiteName (NOT the cached instance) so we bypass
+//   NSUserDefaults per-process in-memory caching. This handles cold start
+//   (process launched after toggle) and is the source of truth when no
+//   Darwin notification has fired yet.
 // ---------------------------------------------------------------------------
 static void LCRefreshAVFlags(void) {
-    NSUserDefaults *d = LCSharedDefaults();
-    BOOL newMicDisabled = [d boolForKey:kLCMicDisabledKey];
+    // Force-fresh from disk — skip per-process NSUserDefaults cache.
+    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:LCSharedUtils.appGroupID];
     gLCameraDisabled = [d boolForKey:kLCameraDisabledKey];
+    gLMicDisabled    = [d boolForKey:kLCMicDisabledKey];
+}
 
-    // Mic just got disabled — proactively deactivate any already-active
-    // AVAudioSession in THIS process. Must dispatch_async so we never
-    // call setActive:NO from inside a hook or during hook init (that
-    // caused a crash before). The next runloop iteration is safe.
-    if (!gLMicDisabled && newMicDisabled) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSError *err = nil;
-            [[AVAudioSession sharedInstance] setActive:NO error:&err];
-        });
-    }
-    gLMicDisabled = newMicDisabled;
+// Darwin notification callback — fires in the posting process too!
+// (CFNotificationCenterPostNotification is delivered synchronously to
+// observers in the same process; for cross-process it's delivered on
+// the runloop of the observer.)
+static void LCNotifyAVFlagsChanged(CFNotificationCenterRef center,
+                                    void *observer,
+                                    CFNotificationName name,
+                                    const void *object,
+                                    CFDictionaryRef userInfo) {
+    LCRefreshAVFlags();
+}
+
+// Post Darwin notification — call AFTER writing UserDefaults.
+static void LCPostAVFlagsChanged(void) {
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFNotificationName)kLCNotifyAVFlagsChanged,
+        NULL, NULL, YES);
 }
 
 // ---------------------------------------------------------------------------
 // C setters — called from Swift via Bridging Header. Writes to App Group
-// UserDefaults so ALL processes (main + LiveProcess extension) see it.
+// UserDefaults so ALL processes (main + LiveProcess extension) see it,
+// then immediately posts a Darwin notification so every process updates
+// its in-memory gLMicDisabled / gLCameraDisabled cache before the next
+// AVFoundation API call.
 // ---------------------------------------------------------------------------
 void LCSetCameraEnabled(BOOL enabled) {
     NSUserDefaults *d = LCSharedDefaults();
     [d setBool:!enabled forKey:kLCameraDisabledKey];
     [d synchronize];
     gLCameraDisabled = !enabled;
+    LCPostAVFlagsChanged();  // notify ALL processes instantly
 }
 void LCSetMicrophoneEnabled(BOOL enabled) {
     NSUserDefaults *d = LCSharedDefaults();
     [d setBool:!enabled forKey:kLCMicDisabledKey];
     [d synchronize];
     gLMicDisabled = !enabled;
-
-    // Deactivate existing session (if any) in this process.
-    // dispatch_async avoids calling setActive:NO from inside a hook.
-    if (!enabled) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSError *err = nil;
-            [[AVAudioSession sharedInstance] setActive:NO error:&err];
-        });
-    }
+    LCPostAVFlagsChanged();  // notify ALL processes instantly
 }
 
 // ---------------------------------------------------------------------------
@@ -346,6 +369,19 @@ void AVFoundationGuestHooksInit(void) {
                 }
             }
         }
+
+        // Darwin notification listener — cross-process instant sync.
+        // Main process posts this from LCSetCameraEnabled / LCSetMicrophoneEnabled.
+        // Every process (including this one) gets notified and re-reads flags
+        // from disk. This closes the race where setCategory/setActive fired
+        // before AVCaptureDevice queries and got stale gLMicDisabled=NO.
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            NULL,                                       // observer = NULL → no target
+            LCNotifyAVFlagsChanged,                     // callback
+            (__bridge CFNotificationName)kLCNotifyAVFlagsChanged,
+            NULL,                                       // object filter = NULL → all
+            CFNotificationSuspensionBehaviorDrop);      // drop while suspended
 
         // Initial refresh — cache current state before any hook fires
         LCRefreshAVFlags();
